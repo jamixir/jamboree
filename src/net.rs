@@ -168,6 +168,18 @@ impl Shared {
         self.moved || self.forward.is_some()
     }
 
+    /// Where a relayed reply to `from` goes. A node that dials from its own genesis port
+    /// would get it from its own relay, which holds 127.0.0.1 on that port and would hand it
+    /// over from another address, so it goes to the node on the forward address instead
+    fn reply_to(&self, from: SocketAddr) -> SocketAddr {
+        match self.forward {
+            Some(ip) if !self.moved && from.ip().is_loopback() && self.listen.contains(&from.port()) => {
+                SocketAddr::new(ip, from.port())
+            }
+            _ => from,
+        }
+    }
+
     /// Every node must be behind the relay, or traffic leaks around a cut
     fn all_relayed(&self) -> Result<(), String> {
         if !self.can_relay() {
@@ -346,7 +358,7 @@ fn relay(front: UdpSocket, node: SocketAddr, j: usize, shared: Arc<Shared>) {
                 let mut buf = [0u8; 65536];
                 while let Ok(len) = up_rx.recv(&mut buf) {
                     if !shared.cut(from.port(), j) {
-                        shared.send(&front_tx, &buf[..len], from);
+                        shared.send(&front_tx, &buf[..len], shared.reply_to(from));
                     }
                 }
             });
@@ -433,4 +445,43 @@ fn container_id(name: &str) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared(moved: bool, forward: Option<IpAddr>) -> Shared {
+        Shared {
+            genesis_port: 40000,
+            listen: vec![40000, 40001],
+            moved,
+            forward,
+            containers: vec![None, None],
+            relayed: Mutex::new(vec![true, true]),
+            isolated: Mutex::new(vec![false, false]),
+            side: Mutex::new(vec![0, 0]),
+            owners: Mutex::new(HashMap::new()),
+            delay: Duration::ZERO,
+            jitter: Duration::ZERO,
+            loss: 0.0,
+            late: None,
+        }
+    }
+
+    fn at(ip: [u8; 4], port: u16) -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), port)
+    }
+
+    #[test]
+    fn a_reply_to_a_node_dialing_from_its_genesis_port_skips_that_nodes_relay() {
+        let alias = Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
+        let s = shared(false, alias);
+        assert_eq!(s.reply_to(at([127, 0, 0, 1], 40001)), at([127, 0, 0, 2], 40001));
+        // an ephemeral port has no relay in front of it
+        assert_eq!(s.reply_to(at([127, 0, 0, 1], 51000)), at([127, 0, 0, 1], 51000));
+        // with --move-ports, nodes dial from ports no relay holds
+        assert_eq!(shared(true, alias).reply_to(at([127, 0, 0, 1], 40001)), at([127, 0, 0, 1], 40001));
+        assert_eq!(shared(false, None).reply_to(at([127, 0, 0, 1], 40001)), at([127, 0, 0, 1], 40001));
+    }
 }
