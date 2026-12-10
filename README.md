@@ -271,7 +271,11 @@ jamboree --nodes 6 --cmd 'docker run --rm --init --network host --user $(id -u):
 
 Peers dial node `i` on its genesis port, `40000+i` by default (`--genesis-port`). jamboree
 binds `127.0.0.1` on the same port, so the OS hands it the peers' packets. It relays them to
-the node, and drops them while the node is cut off. The node and its command stay unchanged.
+the node on `127.0.0.2`, and drops them while the node is cut off. The node and its command
+stay unchanged.
+
+macOS has no `127.0.0.2` until you add it: `sudo ifconfig lo0 alias 127.0.0.2` (once per
+boot). Without it the nodes run direct, and faults, `--delay`, `--jitter` and `--loss` are off.
 
 <details>
 <summary>When the port cannot be shared: <code>--move-ports</code></summary>

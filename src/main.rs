@@ -253,7 +253,10 @@ fn fault_args(faults: &[(Duration, Fault)]) -> String {
 /// for every node to listen behind it
 fn apply_due(faults: &mut Vec<(Duration, Fault)>, started: Instant, nodes: &mut [Node], net: &Net) {
     while let Some((at, fault)) = faults.first() {
-        let waiting = fault.cuts() && !net.ready() && started.elapsed() < crate::net::RELAY_WAIT;
+        let waiting = fault.cuts()
+            && net.can_relay()
+            && !net.ready()
+            && started.elapsed() < crate::net::RELAY_WAIT;
         if started.elapsed() < *at || waiting {
             break;
         }

@@ -10,7 +10,7 @@ use socket2::{Domain, Socket, Type};
 use std::{
     collections::HashMap,
     collections::VecDeque,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     process::Command,
     sync::{
         Arc, Mutex,
@@ -33,6 +33,9 @@ struct Shared {
     /// Port each node listens on: its genesis port, or its `$PORT` with --move-ports
     listen: Vec<u16>,
     moved: bool,
+    /// Where the relay reaches a node that shares its genesis port: 127.0.0.2, when it is a
+    /// local address (on macOS only after `sudo ifconfig lo0 alias 127.0.0.2`)
+    forward: Option<IpAddr>,
     /// Docker container name of each node that runs in one (`{container}`)
     containers: Vec<Option<String>>,
     /// Whether node j's relay is up
@@ -74,6 +77,7 @@ impl Net {
             genesis_port,
             listen,
             moved: move_ports,
+            forward: loopback_alias(),
             containers,
             relayed: Mutex::new(vec![false; n]),
             isolated: Mutex::new(vec![false; n]),
@@ -88,9 +92,16 @@ impl Net {
                 tx
             }),
         });
-        let watcher = shared.clone();
-        thread::spawn(move || watcher.relay_listening_nodes());
+        if shared.can_relay() {
+            let watcher = shared.clone();
+            thread::spawn(move || watcher.relay_listening_nodes());
+        }
         Ok(Net { shared })
+    }
+
+    /// Whether nodes can go behind the relay at all; without it they run direct
+    pub fn can_relay(&self) -> bool {
+        self.shared.can_relay()
     }
 
     /// Whether every node is behind the relay, so nodes can be cut off
@@ -153,8 +164,17 @@ impl Net {
 }
 
 impl Shared {
+    fn can_relay(&self) -> bool {
+        self.moved || self.forward.is_some()
+    }
+
     /// Every node must be behind the relay, or traffic leaks around a cut
     fn all_relayed(&self) -> Result<(), String> {
+        if !self.can_relay() {
+            return Err("cannot cut nodes off: 127.0.0.2 is not a local address; on macOS run \
+                        `sudo ifconfig lo0 alias 127.0.0.2`, or restart with --move-ports"
+                .to_string());
+        }
         let direct: Vec<String> = (self.relayed.lock().unwrap().iter())
             .enumerate()
             .filter(|(_, relayed)| !**relayed)
@@ -201,12 +221,10 @@ impl Shared {
                     let node = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.listen[j]);
                     (fronts, node)
                 } else {
-                    // Forward on another loopback address, which the node's wildcard socket
-                    // receives but the relay does not: 127.0.0.2 on Linux, ::1 on macOS
-                    let node_ip = match cfg!(target_os = "linux") {
-                        true => IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
-                        false => IpAddr::V6(Ipv6Addr::LOCALHOST),
-                    };
+                    // Forward on another IPv4 loopback address, which the node's wildcard socket
+                    // receives but the relay does not. IPv4, so a node that dials from its own
+                    // port can answer the relay that hands it a peer's reply
+                    let Some(node_ip) = self.forward else { return };
                     ([share_port(port), None], SocketAddr::new(node_ip, port))
                 };
                 // Without the 127.0.0.1 front the node stays direct
@@ -289,6 +307,12 @@ impl Shared {
             .insert(port, (node, Instant::now()));
         node
     }
+}
+
+/// 127.0.0.2, if this machine has it: always on Linux, on macOS once lo0 has the alias
+fn loopback_alias() -> Option<IpAddr> {
+    let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    UdpSocket::bind((ip, 0)).ok().map(|_| ip)
 }
 
 /// Bind 127.0.0.1:`port` next to the node's own socket on the same port
